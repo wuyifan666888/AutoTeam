@@ -14,6 +14,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 import autoteam.display  # noqa: F401
+from autoteam.display import get_browser_args, get_browser_slow_mo
 from autoteam.admin_state import (
     get_admin_email,
     get_admin_password,
@@ -211,7 +212,8 @@ def login_codex_via_browser(email, password, mail_client=None):
     with sync_playwright() as p:
         browser = p.chromium.launch(
             headless=False,
-            args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
+            args=get_browser_args(),
+            slow_mo=get_browser_slow_mo(),
         )
         context = browser.new_context(
             viewport={"width": 1280, "height": 800},
