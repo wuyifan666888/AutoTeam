@@ -529,6 +529,16 @@ class ChatGPTTeamAPI:
         return self.submit_login_password(password, actor_label="管理员")
 
     def submit_login_code(self, code, actor_label="账号"):
+        current_url = self.page.url or ""
+        if "email-verification" not in current_url:
+            step, detail = self._detect_login_step()
+            if step == "workspace_required":
+                self._list_workspace_options()
+            logger.info(
+                "[ChatGPT] %s验证码步骤已跳过（当前 URL=%s），检测到步骤: %s",
+                actor_label, current_url, step
+            )
+            return {"step": step, "detail": detail}
         code_input = self._visible_locator_in_frames(self.CODE_INPUT_SELECTORS, timeout_ms=5000)
         if not code_input:
             time.sleep(3)

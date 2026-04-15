@@ -1012,10 +1012,11 @@ def create_account_direct(mail_client):
 
 def create_new_account(chatgpt_api, mail_client):
     """
-    创建新账号。优先用直接注册模式（域名自动加入 workspace）。
-    chatgpt_api 可为 None（直接注册不需要）。
+    创建新账号 - 邀请模式：主号发邀请 → 新账号收邮件注册接受 → Codex 登录。
     """
-    # 先检查 pending invites
+    import uuid
+
+    # Step 1: 先处理 pending invites（已有未完成的邀请）
     if chatgpt_api and chatgpt_api.browser:
         logger.info("[创建] 先检查 pending invites...")
         completed = _check_pending_invites(chatgpt_api, mail_client)
@@ -1023,173 +1024,121 @@ def create_new_account(chatgpt_api, mail_client):
             logger.info("[创建] 从 pending invites 完成了 %d 个账号", len(completed))
             return completed[0]
 
-    # 直接注册模式（不需要邀请）
-    logger.info("[创建] 使用直接注册模式...")
+    # Step 2: 创建临时邮箱
+    account_id, email = mail_client.create_temp_email()
+    password = f"Tmp_{uuid.uuid4().hex[:12]}!"
+    add_account(email, password, cloudmail_account_id=account_id)
+    update_account(email, status=STATUS_PENDING)
+    logger.info("[创建] 临时邮箱: %s", email)
+
+    # Step 3: 确保 chatgpt_api 可用，主号发邀请
+    if not chatgpt_api or not chatgpt_api.browser:
+        chatgpt_api = ChatGPTTeamAPI()
+        chatgpt_api.start()
+
+    if not invite_to_team(chatgpt_api, email):
+        logger.error("[创建] 发送邀请失败: %s，删除临时账号", email)
+        try:
+            mail_client.delete_account(account_id)
+        except Exception:
+            pass
+        from autoteam.accounts import load_accounts, save_accounts
+        accounts = load_accounts()
+        accounts = [a for a in accounts if a["email"] != email]
+        save_accounts(accounts)
+        return None
+    logger.info("[创建] 邀请已发送: %s", email)
+
+    # Step 4: 等待邀请邮件
+    invite_link = None
+    start = time.time()
+    timeout = MAIL_TIMEOUT
+    logger.info("[创建] 等待邀请邮件 (超时 %ds)...", timeout)
+    while time.time() - start < timeout:
+        emails = mail_client.search_emails_by_recipient(email, size=5)
+        for em in emails:
+            sender = em.get("sendEmail", "").lower()
+            if "openai" in sender:
+                invite_link = mail_client.extract_invite_link(em)
+                if invite_link:
+                    break
+        if invite_link:
+            logger.info("[创建] 收到邀请邮件，提取到链接")
+            break
+        elapsed = int(time.time() - start)
+        print(f"\r[创建] 等待邀请邮件... ({elapsed}s)", end="", flush=True)
+        time.sleep(3)
+    print()
+
+    if not invite_link:
+        logger.error("[创建] 未收到邀请邮件: %s（超时 %ds）", email, timeout)
+        update_account(email, status=STATUS_PENDING)
+        return None
+
+    # Step 5: 关闭主号浏览器（避免 Playwright 冲突），用新账号注册接受邀请
     if chatgpt_api and chatgpt_api.browser:
         chatgpt_api.stop()
-    return create_account_direct(mail_client)
+
+    # Step 6: 完成注册 + Codex 登录
+    return _complete_registration(email, password, invite_link, mail_client)
 
 
 def reinvite_account(chatgpt_api, mail_client, acc):
     """
-    恢复 standby 账号 — 直接登录（域名自动加入 workspace，不需要邀请）。
-    登录后自动回到 workspace，然后刷新 Codex token。
+    恢复 standby 账号 — 主号重新发邀请 → 账号接受 → 刷新 Codex token。
     """
-    from playwright.sync_api import sync_playwright
-
-    from autoteam.invite import screenshot
-
     email = acc["email"]
     password = acc.get("password", "")
 
-    logger.info("[轮转] 恢复旧账号: %s（直接登录）", email)
+    logger.info("[轮转] 恢复旧账号（邀请模式）: %s", email)
 
-    # 关闭 ChatGPT API 浏览器避免冲突
+    # Step 1: 确保 chatgpt_api 可用，发送新邀请
+    if not chatgpt_api or not chatgpt_api.browser:
+        chatgpt_api = ChatGPTTeamAPI()
+        chatgpt_api.start()
+
+    if not invite_to_team(chatgpt_api, email):
+        logger.warning("[轮转] 重新邀请失败: %s，保持 standby", email)
+        return False
+    logger.info("[轮转] 已重新发送邀请: %s", email)
+
+    # Step 2: 等待邀请邮件
+    invite_link = None
+    start = time.time()
+    timeout = MAIL_TIMEOUT
+    logger.info("[轮转] 等待邀请邮件 (超时 %ds)...", timeout)
+    while time.time() - start < timeout:
+        emails = mail_client.search_emails_by_recipient(email, size=5)
+        for em in emails:
+            sender = em.get("sendEmail", "").lower()
+            if "openai" in sender:
+                invite_link = mail_client.extract_invite_link(em)
+                if invite_link:
+                    break
+        if invite_link:
+            logger.info("[轮转] 收到邀请邮件: %s", email)
+            break
+        elapsed = int(time.time() - start)
+        print(f"\r[轮转] 等待邀请邮件... ({elapsed}s)", end="", flush=True)
+        time.sleep(3)
+    print()
+
+    if not invite_link:
+        logger.error("[轮转] 未收到邀请邮件: %s（超时 %ds）", email, timeout)
+        return False
+
+    # Step 3: 关闭主号浏览器，用旧账号接受邀请
     if chatgpt_api and chatgpt_api.browser:
         chatgpt_api.stop()
 
-    with sync_playwright() as p:
-        browser = p.chromium.launch(
-            headless=False,
-            args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
-        )
-        context = browser.new_context(
-            viewport={"width": 1280, "height": 800},
-            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
-        )
-        page = context.new_page()
-
-        # 直接去登录页
-        page.goto("https://chatgpt.com/auth/login", wait_until="domcontentloaded", timeout=60000)
-        time.sleep(5)
-
-        # Cloudflare
-        for _i in range(12):
-            html = page.content()[:2000].lower()
-            if "verify you are human" not in html and "challenge" not in page.url:
-                break
-            time.sleep(5)
-
-        # 点登录
-        try:
-            login_btn = page.locator('button:has-text("登录"), button:has-text("Log in")').first
-            if login_btn.is_visible(timeout=5000):
-                login_btn.click()
-                time.sleep(3)
-        except Exception:
-            pass
-
-        # 输入邮箱
-        email_input = page.locator('input[name="email"], input[type="email"]').first
-        try:
-            if email_input.is_visible(timeout=5000):
-                email_input.fill(email)
-                time.sleep(0.5)
-                page.locator(
-                    'button:has-text("Continue"), button:has-text("继续"), button[type="submit"]'
-                ).first.click()
-                time.sleep(3)
-        except Exception:
-            pass
-
-        # 输入密码 / 点击一次性验证码登录
-        pwd_input = page.locator('input[type="password"]').first
-        try:
-            if pwd_input.is_visible(timeout=5000):
-                if password:
-                    pwd_input.fill(password)
-                    time.sleep(0.5)
-                    page.locator(
-                        'button:has-text("Continue"), button:has-text("继续"), button[type="submit"]'
-                    ).first.click()
-                else:
-                    otp_btn = page.locator(
-                        'button:has-text("一次性验证码"), button:has-text("one-time"), button:has-text("email login")'
-                    ).first
-                    if otp_btn.is_visible(timeout=3000):
-                        logger.info("[轮转] 无密码，点击一次性验证码登录")
-                        otp_btn.click()
-                    else:
-                        page.locator(
-                            'button:has-text("Continue"), button:has-text("继续"), button[type="submit"]'
-                        ).first.click()
-                time.sleep(8)
-        except Exception:
-            pass
-
-        # 可能需要邮箱验证码
-        code_input = None
-        try:
-            code_input = page.locator('input[name="code"], input[placeholder*="验证码"]').first
-            if not code_input.is_visible(timeout=5000):
-                code_input = None
-        except Exception:
-            code_input = None
-
-        if code_input and mail_client:
-            import re
-
-            logger.info("[轮转] 等待登录验证码...")
-            otp = None
-            start_t = time.time()
-            while time.time() - start_t < 120:
-                emails = mail_client.search_emails_by_recipient(email, size=10)
-                for em in emails:
-                    subj = em.get("subject", "").lower()
-                    if "invited" in subj:
-                        continue
-                    text = em.get("text", "") or em.get("content", "")
-                    match = re.search(r"\b(\d{6})\b", text)
-                    if match:
-                        otp = match.group(1)
-                        break
-                if otp:
-                    break
-                time.sleep(3)
-            if otp:
-                logger.info("[轮转] 输入验证码: %s", otp)
-                code_input.fill(otp)
-                time.sleep(0.5)
-                page.locator(
-                    'button:has-text("Continue"), button:has-text("继续"), button[type="submit"]'
-                ).first.click()
-                time.sleep(5)
-
-        screenshot(page, "reinvite_final.png")
-        logger.info("[轮转] 当前 URL: %s", page.url)
-        browser.close()
-
-    if not _is_email_in_team(email):
-        logger.warning("[轮转] 旧账号登录后仍未进入 Team，恢复失败: %s", email)
+    # Step 4: 用 _complete_registration 打开邀请链接（已有账号会登录后接受邀请）
+    result = _complete_registration(email, password, invite_link, mail_client)
+    if not result:
+        logger.warning("[轮转] 旧账号接受邀请失败: %s", email)
         update_account(email, status=STATUS_STANDBY)
         return False
 
-    # 更新状态
-    update_account(email, status=STATUS_ACTIVE, last_active_at=time.time())
-
-    # 刷新 Codex token
-    bundle = login_codex_via_browser(email, password, mail_client=mail_client)
-    if bundle:
-        auth_file = save_auth_file(bundle)
-        update_account(email, auth_file=auth_file)
-        logger.info("[轮转] 旧账号已恢复: %s", email)
-    else:
-        # 尝试用已有的 refresh_token
-        auth_file = acc.get("auth_file")
-        if auth_file and Path(auth_file).exists():
-            auth_data = json.loads(read_text(Path(auth_file)))
-            rt = auth_data.get("refresh_token")
-            if rt:
-                new_tokens = refresh_access_token(rt)
-                if new_tokens:
-                    auth_data["access_token"] = new_tokens["access_token"]
-                    auth_data["refresh_token"] = new_tokens.get("refresh_token", rt)
-                    auth_data["last_refresh"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-                    write_text(Path(auth_file), json.dumps(auth_data, indent=2))
-                    logger.info("[轮转] 旧账号已恢复（token 已刷新）: %s", email)
-                    return True
-        logger.warning("[轮转] 旧账号已登录但 Codex token 刷新失败: %s", email)
-
+    logger.info("[轮转] 旧账号已恢复: %s", email)
     return True
 
 
