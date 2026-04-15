@@ -1031,6 +1031,15 @@ def create_new_account(chatgpt_api, mail_client):
     update_account(email, status=STATUS_PENDING)
     logger.info("[创建] 临时邮箱: %s", email)
 
+    # 记录当前最新邮件 ID，作为轮询基准线
+    _email_id_baseline = 0
+    try:
+        _pre = mail_client.search_emails_by_recipient(email, size=1)
+        if _pre:
+            _email_id_baseline = _pre[0].get("emailId", 0)
+    except Exception:
+        pass
+
     # Step 3: 确保 chatgpt_api 可用，主号发邀请
     if not chatgpt_api or not chatgpt_api.browser:
         chatgpt_api = ChatGPTTeamAPI()
@@ -1057,6 +1066,8 @@ def create_new_account(chatgpt_api, mail_client):
     while time.time() - start < timeout:
         emails = mail_client.search_emails_by_recipient(email, size=5)
         for em in emails:
+            if em.get("emailId", 0) <= _email_id_baseline:
+                continue
             sender = em.get("sendEmail", "").lower()
             if "openai" in sender:
                 invite_link = mail_client.extract_invite_link(em)
@@ -1092,6 +1103,15 @@ def reinvite_account(chatgpt_api, mail_client, acc):
 
     logger.info("[轮转] 恢复旧账号（邀请模式）: %s", email)
 
+    # 记录当前最新邮件 ID，作为轮询基准线
+    _email_id_baseline = 0
+    try:
+        _pre = mail_client.search_emails_by_recipient(email, size=1)
+        if _pre:
+            _email_id_baseline = _pre[0].get("emailId", 0)
+    except Exception:
+        pass
+
     # Step 1: 确保 chatgpt_api 可用，发送新邀请
     if not chatgpt_api or not chatgpt_api.browser:
         chatgpt_api = ChatGPTTeamAPI()
@@ -1110,6 +1130,8 @@ def reinvite_account(chatgpt_api, mail_client, acc):
     while time.time() - start < timeout:
         emails = mail_client.search_emails_by_recipient(email, size=5)
         for em in emails:
+            if em.get("emailId", 0) <= _email_id_baseline:
+                continue
             sender = em.get("sendEmail", "").lower()
             if "openai" in sender:
                 invite_link = mail_client.extract_invite_link(em)

@@ -113,10 +113,10 @@ class CloudMailClient:
             # 用 admin 全局搜索，不受 accountId 限制
             emails = self.search_emails_by_recipient(to_email)
             for email in emails:
-                sender = email.get("sendEmail", "")
+                sender = email.get("sendEmail") or ""
                 if sender_keyword and sender_keyword.lower() not in sender.lower():
                     continue
-                subject = email.get("subject", "")
+                subject = email.get("subject") or ""
                 logger.info("[CloudMail] 收到邮件: %s (from: %s)", subject, sender)
                 return email
 
@@ -129,8 +129,8 @@ class CloudMailClient:
 
     def extract_invite_link(self, email_data):
         """从 OpenAI 邀请邮件中提取邀请链接"""
-        html = email_data.get("content", "")
-        text = email_data.get("text", "")
+        html = email_data.get("content") or ""
+        text = email_data.get("text") or ""
 
         # 从 HTML 中提取 href 链接（最可靠）
         links = re.findall(r'href="(https://chatgpt\.com/auth/login\?[^"]*)"', html)
