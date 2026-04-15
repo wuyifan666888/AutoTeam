@@ -53,6 +53,7 @@ from autoteam.codex_auth import (
     save_auth_file,
 )
 from autoteam.cpa_sync import sync_from_cpa, sync_to_cpa
+from autoteam.display import get_browser_args, get_browser_slow_mo
 from autoteam.textio import read_text, write_text
 
 logger = logging.getLogger(__name__)
@@ -614,7 +615,8 @@ def _complete_registration(email, password, invite_link, mail_client):
     with sync_playwright() as p:
         browser = p.chromium.launch(
             headless=False,
-            args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
+            args=get_browser_args(),
+            slow_mo=get_browser_slow_mo(),
         )
         context = browser.new_context(
             viewport={"width": 1280, "height": 800},
@@ -728,7 +730,8 @@ def _register_direct_once(mail_client, email, password):
     with sync_playwright() as p:
         browser = p.chromium.launch(
             headless=False,
-            args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
+            args=get_browser_args(),
+            slow_mo=get_browser_slow_mo(),
         )
         context = browser.new_context(
             viewport={"width": 1280, "height": 800},

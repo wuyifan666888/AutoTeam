@@ -10,6 +10,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 import autoteam.display  # noqa: F401
+from autoteam.display import get_browser_args, get_browser_slow_mo
 from autoteam.admin_state import (
     get_admin_session_token,
     get_chatgpt_account_id,
@@ -87,13 +88,15 @@ class ChatGPTTeamAPI:
         self.playwright = sync_playwright().start()
         self.browser = self.playwright.chromium.launch(
             headless=False,
-            args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
+            args=get_browser_args(),
+            slow_mo=get_browser_slow_mo(),
         )
         self.context = self.browser.new_context(
             viewport={"width": 1280, "height": 800},
             user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
         )
         self.page = self.context.new_page()
+        self.page.on("crash", lambda: logger.error("[ChatGPT] 页面崩溃（可能被 bot 检测拦截）"))
 
     def _log_login_state(self, label):
         try:
